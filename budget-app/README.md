@@ -24,7 +24,11 @@ Charte graphique aux couleurs du logo : vert anis `#9FBD39` et brun olive `#5147
 - **Réglages** : jour de paye, report du solde, seuil d'alerte, devise, thème clair/sombre,
   catégories (nom, icône, couleur, budget mensuel), choix des blocs affichés,
   sauvegarde/restauration (JSON), export du mois en CSV (Excel / Google Sheets).
-- Fonctionne **hors-ligne** ; données stockées uniquement sur l'appareil.
+- **Comptes et Google Sheets (facultatif)** : connexion par identifiant / mot de passe, un classeur Google Sheets
+  par utilisateur (même structure que « Gestion de Budget »), synchronisation dans les deux sens.
+  Installation : [`serveur-google/GUIDE-INSTALLATION.md`](../serveur-google/GUIDE-INSTALLATION.md), puis adresse
+  du serveur dans `config.js`. Sans serveur configuré, les données restent sur l'appareil.
+- Fonctionne **hors-ligne** (les modifications sont envoyées au retour du réseau).
 - Lecture des classeurs : [SheetJS](https://sheetjs.com) 0.18.5 (licence Apache-2.0), dans `vendor/`.
 
 ## Lancer / installer

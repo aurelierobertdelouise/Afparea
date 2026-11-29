@@ -1,7 +1,7 @@
 // Service worker : permet l'utilisation hors-ligne de l'application.
-const CACHE = 'mon-budget-v3';
+const CACHE = 'mon-budget-v4';
 const ASSETS = [
-  './', 'index.html', 'styles.css', 'app.js', 'manifest.webmanifest',
+  './', 'index.html', 'styles.css', 'config.js', 'app.js', 'manifest.webmanifest',
   'icons/logo.png', 'icons/icon-192.png', 'icons/icon-512.png',
   'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png',
   'vendor/xlsx.full.min.js'

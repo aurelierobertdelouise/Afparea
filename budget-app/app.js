@@ -4,6 +4,17 @@
 
   // ------------------------------------------------------------------ Données
   const STORAGE_KEY = 'mon-budget-v1';
+  // Connexion à un serveur Google Sheets (facultative) : voir config.js et serveur-google/.
+  const CFG = window.BUDGET_CONFIG || {};
+  const ALLOW_SERVER = true;
+  const LOGIN_REQUIRED = ALLOW_SERVER && !!CFG.serverUrl;
+  const SESSION_KEY = 'mon-budget-session';
+  const lsGet = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } };
+  const lsDel = (k) => { try { localStorage.removeItem(k); } catch (e) { /* stockage indisponible */ } };
+  let session = null;
+  try { session = ALLOW_SERVER ? JSON.parse(lsGet(SESSION_KEY) || 'null') : null; } catch (e) { session = null; }
+  const dataKey = () => (session ? 'mon-budget-u-' + session.login : STORAGE_KEY);
   const CARRY = 'carry'; // catégorie spéciale « Solde précédent »
   const PALETTE = ['#9FBD39', '#51470A', '#2F6B4F', '#C9A227', '#7A9E7E', '#B5651D', '#4F7CAC',
     '#8E5572', '#D17A22', '#5B8C5A', '#A23B2A', '#6D6875', '#3D8D99', '#C1A57B'];
@@ -63,7 +74,8 @@
 
   function load() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      if (LOGIN_REQUIRED && !session) return freshState();
+      const raw = localStorage.getItem(dataKey());
       if (!raw) return freshState();
       const s = JSON.parse(raw);
       s.settings = { ...DEFAULT_SETTINGS, ...(s.settings || {}) };
@@ -79,11 +91,12 @@
   let saveFailed = false;
   function save() {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(dataKey(), JSON.stringify(state));
     } catch (e) {
       if (!saveFailed) toast('⚠️ Sauvegarde impossible sur cet appareil. Exportez vos données.');
       saveFailed = true;
     }
+    if (session) schedulePush();
   }
 
   // ------------------------------------------------------------------ UI state
@@ -517,7 +530,7 @@
       <div class="cat-row__name"><b>${esc(c.name)}</b>${c.budget > 0 ? `<small>Budget : ${money(c.budget)} / mois</small>` : ''}</div>
       <button class="btn btn-ghost btn-sm" data-action="edit-cat" data-id="${c.id}">Modifier</button></div>`).join('');
 
-    return `<h2 class="section-title" style="margin-top:4px">Paye & calculs</h2><div class="card">
+    return `${accountCard()}<h2 class="section-title">Paye & calculs</h2><div class="card">
       <label class="field" style="margin-top:0"><span class="field__label">Jour de paye (dans le mois)</span>
         <input class="input" type="number" min="1" max="31" inputmode="numeric" value="${st.payDay}" data-setting-num="payDay"></label>
       ${sw('payWeekendShift', 'Paye avancée si week-end', 'Le samedi ou dimanche devient le vendredi')}
@@ -1065,8 +1078,263 @@
 
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !sheet.hidden) closeSheet(); });
 
+
+  // ------------------------------------------------------------------ Compte & synchronisation Google Sheets
+  // Chaque modification est envoyée au classeur de l'utilisateur ; le classeur est relu
+  // régulièrement et toute modification faite dans Google Sheets met l'application à jour.
+  const sync = { digest: '', snap: null, timer: null, busy: false, again: false, status: '', last: null };
+  const syncKey = () => 'mon-budget-sync-' + session.login;
+
+  function snapshotOf(s) {
+    const months = {};
+    for (const k of Object.keys(s.months)) months[k] = JSON.stringify(s.months[k]);
+    return { meta: JSON.stringify([s.categories, s.settings, s.current]), months };
+  }
+  function pendingChanges() {
+    if (!sync.snap) return null;
+    const now = snapshotOf(state);
+    const months = {};
+    for (const k of Object.keys(now.months)) if (sync.snap.months[k] !== now.months[k]) months[k] = state.months[k];
+    for (const k of Object.keys(sync.snap.months)) if (!(k in now.months)) months[k] = null;
+    const meta = now.meta !== sync.snap.meta ? { categories: state.categories, settings: state.settings, current: state.current } : null;
+    return Object.keys(months).length || meta ? { months, meta, now } : null;
+  }
+  function saveSyncMeta() { if (session) lsSet(syncKey(), JSON.stringify({ digest: sync.digest, snap: sync.snap })); }
+
+  function setSync(status) {
+    sync.status = status;
+    const b = $('#sync');
+    if (!b) return;
+    b.hidden = !session;
+    const map = { ok: ['✓', 'Synchronisé'], pending: ['⟳', 'Modifications en attente'], sync: ['⟳', 'Synchronisation…'], offline: ['!', 'Hors ligne : les modifications seront envoyées plus tard'], error: ['!', 'Erreur de synchronisation'] };
+    const [ico, label] = map[status] || ['', ''];
+    b.textContent = ico;
+    b.className = 'sync-badge is-' + status;
+    b.title = label + (sync.last ? ' · ' + sync.last.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : '');
+    b.setAttribute('aria-label', b.title);
+  }
+
+  async function api(op, data = {}, url) {
+    const res = await fetch(url || session.url, {
+      method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ op, token: session ? session.token : undefined, ...data }),
+    });
+    const j = await res.json();
+    if (j.error) { const e = new Error(j.error); e.code = j.code; throw e; }
+    return j;
+  }
+
+  function syncError(e) {
+    if (e.code === 'AUTH') { showAuth(e.message); return; }
+    setSync(e instanceof TypeError ? 'offline' : 'error');
+    if (!(e instanceof TypeError)) toast(e.message);
+  }
+
+  function schedulePush() {
+    if (!session) return;
+    clearTimeout(sync.timer);
+    setSync('pending');
+    sync.timer = setTimeout(push, 1200);
+  }
+
+  async function push() {
+    if (!session) return;
+    if (sync.busy) { sync.again = true; return; }
+    const d = pendingChanges();
+    if (!d) { setSync('ok'); return; }
+    sync.busy = true; setSync('sync');
+    try {
+      const r = await api('push', { months: d.months, meta: d.meta });
+      sync.snap = d.now; sync.digest = r.digest; sync.last = new Date(); saveSyncMeta();
+      setSync(pendingChanges() ? 'pending' : 'ok');
+    } catch (e) { syncError(e); }
+    finally {
+      sync.busy = false;
+      if (sync.again || (sync.status === 'pending')) { sync.again = false; schedulePush(); }
+    }
+  }
+
+  function applyRemote(s) {
+    s.settings = { ...DEFAULT_SETTINGS, ...(s.settings || {}) };
+    if (!s.months || !Object.keys(s.months).length) { const k = todayKey(); s.months = { [k]: { key: k, closed: false, items: [] } }; s.current = k; }
+    state = s;
+    sync.snap = snapshotOf(state);
+    lsSet(dataKey(), JSON.stringify(state));
+    fmtCache = {};
+    if (!state.months[ui.viewing]) ui.viewing = state.current;
+    render();
+  }
+
+  async function pull(force) {
+    if (!session || sync.busy) return;
+    if (pendingChanges()) return push();
+    sync.busy = true; setSync('sync');
+    try {
+      const r = await api('pull', { since: force || !sync.snap ? '' : sync.digest });
+      if (r.state && !pendingChanges()) applyRemote(r.state);
+      sync.digest = r.digest; sync.last = new Date(); saveSyncMeta();
+      setSync('ok');
+      if (session.fresh) { delete session.fresh; lsSet(SESSION_KEY, JSON.stringify(session)); offerLocalData(); }
+    } catch (e) { syncError(e); }
+    finally { sync.busy = false; }
+  }
+
+  // Première connexion : proposer d'envoyer les données déjà saisies sur cet appareil.
+  function offerLocalData() {
+    const hasItems = (s) => s && s.months && Object.values(s.months).some((m) => m.items && m.items.length);
+    if (hasItems(state)) return;
+    let local = null;
+    for (const k of [STORAGE_KEY, 'mon-budget-donnees']) { try { const s = JSON.parse(lsGet(k) || 'null'); if (hasItems(s)) { local = { k, s }; break; } } catch (e) { /* ignoré */ } }
+    if (!local) return;
+    const n = Object.values(local.s.months).reduce((a, m) => a + m.items.length, 0);
+    confirmSheet('Envoyer vos données ?', `Cet appareil contient ${n} opérations saisies avant la connexion. Les envoyer dans votre classeur Google Sheets ?`, 'Envoyer', () => {
+      state = { ...local.s, settings: { ...DEFAULT_SETTINGS, ...(local.s.settings || {}) } };
+      lsDel(local.k); ui.viewing = state.current; save(); render(); toast('Envoi vers votre classeur…');
+    });
+  }
+
+  function syncNow() { if (pendingChanges()) push(); else pull(); }
+
+  // --- Écran de connexion
+  let authPw = '';
+  function showAuth(message, step) {
+    let el = $('#auth');
+    if (!el) { el = document.createElement('div'); el.id = 'auth'; el.className = 'auth'; document.body.appendChild(el); }
+    el.hidden = false;
+    document.body.style.overflow = 'hidden';
+    const logo = $('.topbar__logo') ? $('.topbar__logo').getAttribute('src') : '';
+    if (step === 'change') {
+      el.innerHTML = `<form class="auth__card" id="auth-change" autocomplete="on">
+        <img class="auth__logo" src="${esc(logo)}" alt=""><h1>Choisissez votre mot de passe</h1>
+        <p class="muted small">Votre mot de passe provisoire doit être remplacé. Au moins 8 caractères.</p>
+        <input type="text" name="username" value="${esc(session ? session.login : '')}" autocomplete="username" hidden>
+        <label class="field"><span class="field__label">Nouveau mot de passe</span><input class="input" type="password" name="pw1" id="auth-pw1" autocomplete="new-password" minlength="8" required></label>
+        <label class="field"><span class="field__label">Confirmation</span><input class="input" type="password" name="pw2" id="auth-pw2" autocomplete="new-password" minlength="8" required></label>
+        <p class="auth__error" id="auth-error" role="alert">${esc(message || '')}</p>
+        <button class="btn btn-block" type="submit">Enregistrer et continuer</button></form>`;
+      setTimeout(() => $('#auth-pw1').focus(), 50);
+      return;
+    }
+    const url = (session && session.url) || CFG.serverUrl || lsGet('mon-budget-server') || '';
+    el.innerHTML = `<form class="auth__card" id="auth-login" autocomplete="on">
+      <img class="auth__logo" src="${esc(logo)}" alt=""><h1>Mon Budget</h1>
+      <p class="muted small">Connectez-vous pour retrouver votre budget.</p>
+      <label class="field" ${CFG.serverUrl ? 'hidden' : ''}><span class="field__label">Adresse du serveur</span><input class="input" name="url" id="auth-url" type="url" value="${esc(url)}" placeholder="https://script.google.com/macros/s/…/exec" ${CFG.serverUrl ? '' : 'required'}></label>
+      <label class="field"><span class="field__label">Identifiant</span><input class="input" name="username" id="auth-login-id" autocomplete="username" autocapitalize="none" value="${esc(session ? session.login : '')}" required></label>
+      <label class="field"><span class="field__label">Mot de passe</span><input class="input" type="password" name="password" id="auth-password" autocomplete="current-password" required></label>
+      <p class="auth__error" id="auth-error" role="alert">${esc(message || '')}</p>
+      <button class="btn btn-block" type="submit" id="auth-submit">Se connecter</button>
+      ${LOGIN_REQUIRED ? '' : '<button class="btn btn-ghost btn-block" type="button" data-action="auth-cancel" style="margin-top:10px">Annuler</button>'}
+    </form>`;
+    setTimeout(() => (session ? $('#auth-password') : $('#auth-login-id')).focus(), 50);
+  }
+  function hideAuth() { const el = $('#auth'); if (el) { el.hidden = true; el.innerHTML = ''; } document.body.style.overflow = ''; }
+
+  async function doLogin(f) {
+    const btn = $('#auth-submit'), err = $('#auth-error');
+    const url = (CFG.serverUrl || f.url.value).trim();
+    btn.disabled = true; btn.textContent = 'Connexion…'; err.textContent = '';
+    try {
+      const r = await api('login', { login: f.username.value, password: f.password.value }, url);
+      const same = session && session.login === r.login;
+      session = { url, token: r.token, login: r.login, name: r.name, fresh: !same };
+      lsSet(SESSION_KEY, JSON.stringify(session));
+      if (!CFG.serverUrl) lsSet('mon-budget-server', url);
+      if (r.mustChange) { authPw = f.password.value; showAuth('', 'change'); return; }
+      location.reload();
+    } catch (e) {
+      err.textContent = e instanceof TypeError ? 'Serveur injoignable. Vérifiez l\'adresse et votre connexion.' : e.message;
+      btn.disabled = false; btn.textContent = 'Se connecter';
+    }
+  }
+
+  async function doChangePassword(f, oldPw) {
+    const err = $('#auth-error') || $('#pw-error');
+    if (f.pw1.value !== f.pw2.value) { err.textContent = 'Les deux mots de passe ne correspondent pas.'; return false; }
+    try {
+      await api('changePassword', { oldPassword: oldPw, newPassword: f.pw1.value });
+      return true;
+    } catch (e) { err.textContent = e instanceof TypeError ? 'Serveur injoignable.' : e.message; return false; }
+  }
+
+  function logout() {
+    const s = session;
+    if (s) api('logout').catch(() => {});
+    lsDel(SESSION_KEY);
+    if (s) { lsDel('mon-budget-u-' + s.login); lsDel('mon-budget-sync-' + s.login); }
+    session = null;
+    setTimeout(() => location.reload(), 150);
+  }
+
+  function accountCard() {
+    if (!ALLOW_SERVER) return '';
+    if (!session) {
+      return `<h2 class="section-title" style="margin-top:4px">Compte</h2><div class="card">
+        <p class="small muted" style="margin-top:0">Vos données sont enregistrées uniquement sur cet appareil.</p>
+        <button class="btn btn-block btn-olive" data-action="auth-open">Se connecter (Google Sheets)</button></div>`;
+    }
+    const st = { ok: 'synchronisé', pending: 'modifications en attente', sync: 'synchronisation en cours', offline: 'hors ligne', error: 'erreur de synchronisation' }[sync.status] || '—';
+    return `<h2 class="section-title" style="margin-top:4px">Compte</h2><div class="card">
+      <div class="cat-row" style="border:0;padding-top:0"><div class="row__ico" style="background:var(--green-soft)">👤</div>
+        <div class="cat-row__name"><b>${esc(session.name || session.login)}</b><small>Identifiant : ${esc(session.login)} · ${esc(st)}${sync.last ? ' à ' + sync.last.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : ''}</small></div></div>
+      <p class="small muted">Vos données sont enregistrées dans votre classeur Google Sheets. Les modifications faites dans le classeur apparaissent ici automatiquement.</p>
+      <div style="display:grid;gap:10px">
+        <button class="btn btn-ghost btn-block" data-action="sync-now">⟳ Synchroniser maintenant</button>
+        <button class="btn btn-ghost btn-block" data-action="pw-open">Changer mon mot de passe</button>
+        <button class="btn btn-danger btn-block" data-action="logout">Se déconnecter</button>
+      </div></div>`;
+  }
+
+  function openPasswordSheet() {
+    openSheet(`<h2 class="sheet__title">Changer mon mot de passe<button class="sheet__close" data-action="close-sheet" aria-label="Fermer">✕</button></h2>
+      <form id="pw-form" autocomplete="on">
+        <input type="text" name="username" value="${esc(session.login)}" autocomplete="username" hidden>
+        <label class="field"><span class="field__label">Mot de passe actuel</span><input class="input" type="password" name="old" autocomplete="current-password" required></label>
+        <label class="field"><span class="field__label">Nouveau mot de passe (8 caractères minimum)</span><input class="input" type="password" name="pw1" autocomplete="new-password" minlength="8" required></label>
+        <label class="field"><span class="field__label">Confirmation</span><input class="input" type="password" name="pw2" autocomplete="new-password" minlength="8" required></label>
+        <p class="auth__error" id="pw-error" role="alert"></p>
+        <div class="btn-row"><button class="btn btn-ghost" type="button" data-action="close-sheet">Annuler</button><button class="btn" type="submit">Enregistrer</button></div>
+      </form>`);
+  }
+
+  document.addEventListener('submit', async (e) => {
+    const f = e.target;
+    if (f.id === 'auth-login') { e.preventDefault(); e.stopImmediatePropagation(); doLogin(f); }
+    else if (f.id === 'auth-change') {
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (await doChangePassword(f, authPw)) { authPw = ''; location.reload(); }
+    } else if (f.id === 'pw-form') {
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (await doChangePassword(f, f.old.value)) { closeSheet(); toast('Mot de passe modifié'); }
+    }
+  }, true);
+
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-action]');
+    if (!el) return;
+    const a = el.dataset.action;
+    if (a === 'auth-open') showAuth();
+    else if (a === 'auth-cancel') hideAuth();
+    else if (a === 'sync-now') { syncNow(); toast('Synchronisation…'); }
+    else if (a === 'pw-open') openPasswordSheet();
+    else if (a === 'logout') confirmSheet('Se déconnecter ?', 'Vos données restent dans votre classeur Google Sheets. Elles seront retirées de cet appareil.', 'Se déconnecter', logout);
+    else return;
+    e.stopImmediatePropagation();
+  }, true);
+
+  function startSync() {
+    if (!session) { if (LOGIN_REQUIRED) showAuth(); return; }
+    try { const m = JSON.parse(lsGet(syncKey()) || 'null'); if (m) { sync.digest = m.digest || ''; sync.snap = m.snap || null; } } catch (e) { /* recommence à zéro */ }
+    setSync('sync');
+    pull();
+    setInterval(() => { if (document.visibilityState === 'visible') syncNow(); }, 30000);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncNow(); });
+    window.addEventListener('online', syncNow);
+  }
+
   // ------------------------------------------------------------------ Démarrage
   render();
+  startSync();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }

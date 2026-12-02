@@ -33,7 +33,8 @@ Durée : environ 10 minutes. Tout se fait avec votre compte Google, sans frais.
 2. Google demande une autorisation : **Examiner les autorisations**, choisissez votre compte.
    Comme le script est le vôtre et non publié, Google affiche « Google n'a pas validé cette application » :
    cliquez sur **Paramètres avancés › Accéder à Mon Budget (non sécurisé)**, puis **Autoriser**.
-3. Le classeur contient maintenant un onglet **Utilisateurs**, et votre Drive un dossier
+3. Après quelques secondes, le **Journal d'exécution** affiche « Installation terminée » et « Exécution terminée ».
+   Le classeur contient maintenant un onglet **Utilisateurs**, et votre Drive un dossier
    **Mon Budget — fichiers des utilisateurs**.
 4. Rechargez le classeur : un menu **Mon Budget** apparaît.
 

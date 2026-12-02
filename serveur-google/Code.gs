@@ -100,8 +100,11 @@ function onEdit(e) {
   }
 }
 
+// Message non bloquant : une fenêtre alert() lancée depuis l'éditeur attend un clic dans l'onglet
+// du classeur et fait échouer le script par dépassement du délai.
 function notify(msg) {
-  try { SpreadsheetApp.getUi().alert(msg); } catch (e) { Logger.log(msg); }
+  Logger.log(msg);
+  try { SpreadsheetApp.getActiveSpreadsheet().toast(msg, 'Mon Budget', 10); } catch (e) { /* pas de classeur ouvert */ }
 }
 
 // =============================================================== Web app

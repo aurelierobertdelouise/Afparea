@@ -1,5 +1,5 @@
 // Service worker : permet l'utilisation hors-ligne de l'application.
-const CACHE = 'mon-budget-v4';
+const CACHE = 'mon-budget-v5';
 const ASSETS = [
   './', 'index.html', 'styles.css', 'config.js', 'app.js', 'manifest.webmanifest',
   'icons/logo.png', 'icons/icon-192.png', 'icons/icon-512.png',

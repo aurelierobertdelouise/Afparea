@@ -163,7 +163,7 @@
       solde: inDone - outDone,          // solde réel (opérations pointées)
       outPending: outPlan - outDone,    // dépenses encore à passer
       inPending: inPlan - inDone,
-      byCat, count: items.length,
+      byCat, count: items.length, toCheck: items.filter((it) => !it.done).length,
     };
   }
 
@@ -329,6 +329,8 @@
         <div class="small" style="opacity:.85">${days} jour${days > 1 ? 's' : ''} avant la prochaine paye (${pay.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })})</div></div>`;
     }
 
+    if (!m.planned) html += balanceCard(s, isNow, m);
+
     html += `<section class="hero">
       <div class="hero__label">Reste à vivre ${m.closed ? '' : 'prévu'}</div>
       <div class="hero__amount num ${s.reste < 0 ? 'neg' : 'pos'}">${money(s.reste)}</div>
@@ -341,7 +343,7 @@
     html += `<div class="tiles">
       <div class="tile"><div class="tile__label">Revenus</div><div class="tile__value num pos">${money(s.inPlan)}</div><div class="tile__hint">${money(s.inDone)} reçus</div></div>
       <div class="tile"><div class="tile__label">Dépenses</div><div class="tile__value num">${money(s.outPlan)}</div><div class="tile__hint">${money(s.outDone)} passées</div></div>
-      <div class="tile"><div class="tile__label">Solde réel (pointé)</div><div class="tile__value num ${s.solde < 0 ? 'neg' : ''}">${money(s.solde)}</div><div class="tile__hint">opérations cochées</div></div>
+      <div class="tile"><div class="tile__label">À pointer</div><div class="tile__value num">${s.toCheck}</div><div class="tile__hint">opération${s.toCheck > 1 ? 's' : ''} pas encore sur le compte</div></div>
       <div class="tile"><div class="tile__label">Reste à payer</div><div class="tile__value num">${money(s.outPending)}</div><div class="tile__hint">${money(s.inPending)} à recevoir</div></div>
     </div>`;
 
@@ -393,6 +395,45 @@
     return html;
   }
 
+  // Solde du compte en direct : report du mois précédent + opérations pointées.
+  const ADJ_RE = /^solde de banque/i; // libellé reconnu aussi par le serveur comme « Solde précédent »
+  function balanceCard(s, isNow, m) {
+    const when = isNow && !m.closed
+      ? `au ${new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}`
+      : (m.closed ? 'en fin de mois' : 'selon les opérations pointées');
+    return `<section class="card balance" aria-live="polite">
+      <div class="balance__head"><span class="balance__label">${isNow && !m.closed ? '<span class="live-dot" aria-hidden="true"></span>' : ''}Solde du compte</span>
+        <button class="btn btn-sm btn-ghost" data-action="adjust-balance">Ajuster</button></div>
+      <div class="balance__amount num ${s.solde < 0 ? 'neg' : ''}">${money(s.solde)}</div>
+      <div class="small muted">${esc(when)} · report et opérations pointées</div>
+      ${s.toCheck ? `<div class="balance__next small"><span>À venir : <b class="num">−${money(s.outPending)}</b> à payer${s.inPending ? `, <b class="num">+${money(s.inPending)}</b> à recevoir` : ''}</span><span>Fin de mois : <b class="num ${s.reste < 0 ? 'neg' : ''}">${money(s.reste)}</b></span></div>` : ''}
+    </section>`;
+  }
+
+  function openAdjustSheet() {
+    const s = monthStats(ui.viewing);
+    openSheet(`<h2 class="sheet__title">Ajuster le solde<button class="sheet__close" data-action="close-sheet" aria-label="Fermer">✕</button></h2>
+      <form id="adjust-form">
+        <p class="small muted" style="margin-top:0">Saisissez le solde affiché par votre banque. L'écart avec le solde calculé (<b class="num">${money(s.solde)}</b>) est enregistré sur une ligne « Solde de banque (ajustement) » du mois, visible dans vos opérations et dans le classeur.</p>
+        <label class="field"><span class="field__label">Solde de la banque</span><input class="input" name="bank" inputmode="decimal" required autofocus placeholder="${esc(String(s.solde.toFixed(2)).replace('.', ','))}"></label>
+        <div class="btn-row"><button type="button" class="btn btn-ghost" data-action="close-sheet">Annuler</button><button class="btn" type="submit">Ajuster</button></div>
+      </form>`);
+  }
+
+  function adjustBalance(target) {
+    const m = state.months[ui.viewing];
+    const diff = Math.round((target - monthStats(ui.viewing).solde) * 100) / 100;
+    if (Math.abs(diff) < 0.005) return 0;
+    const signed = (it) => (it.type === 'revenu' ? it.amount : -it.amount);
+    let it = m.items.find((x) => x.cat === CARRY && ADJ_RE.test(x.label));
+    const total = Math.round(((it ? signed(it) : 0) + diff) * 100) / 100;
+    if (!it) { it = { id: uid(), cat: CARRY, recurring: false, done: true, endMonth: '', note: '' }; m.items.push(it); }
+    Object.assign(it, { type: total >= 0 ? 'revenu' : 'depense', amount: Math.abs(total), label: 'Solde de banque (ajustement)', done: true, date: ui.viewing === todayKey() ? isoDate(new Date()) : `${ui.viewing}-01` });
+    if (Math.abs(total) < 0.005) m.items = m.items.filter((x) => x !== it);
+    save();
+    return diff;
+  }
+
   function donut(entries, total) {
     const r = 52, c = 2 * Math.PI * r;
     let off = 0;
@@ -418,7 +459,8 @@
       ${[['depense', 'Dépenses'], ['revenu', 'Revenus'], ['all', 'Tout']].map(([k, l]) => `<button class="${ui.filter === k ? 'is-active' : ''}" data-action="filter" data-filter="${k}">${l}</button>`).join('')}
     </div>
     <input class="search" type="search" placeholder="Rechercher une opération…" value="${esc(ui.search)}" data-input="search" aria-label="Rechercher">
-    <div class="totals-strip"><span>${items.length} opération${items.length > 1 ? 's' : ''} · ${done} pointée${done > 1 ? 's' : ''}</span><b class="num ${tot < 0 ? 'neg' : 'pos'}">${money(tot)}</b></div>`;
+    <div class="totals-strip"><span>${items.length} opération${items.length > 1 ? 's' : ''} · ${done} pointée${done > 1 ? 's' : ''}</span><b class="num ${tot < 0 ? 'neg' : 'pos'}">${money(tot)}</b></div>
+    ${m.planned ? '' : `<div class="totals-strip"><span>Solde du compte (pointé)</span><b class="num ${monthStats(ui.viewing).solde < 0 ? 'neg' : ''}">${money(monthStats(ui.viewing).solde)}</b></div>`}`;
 
     if (!items.length) {
       return html + `<div class="card empty" style="margin-top:14px"><div class="empty__ico">🧾</div><p>${q ? 'Aucun résultat.' : 'Rien ici pour le moment.'}</p>${q ? '' : '<button class="btn" data-action="add">Ajouter une opération</button>'}</div>`;
@@ -959,6 +1001,7 @@
         ensureMonth(k).closed = true; save(); ui.viewing = k; ui.tab = 'moves'; render();
         toast(`${monthName(k)} ajouté : saisissez ses opérations`); break;
       }
+      case 'adjust-balance': openAdjustSheet(); break;
       case 'confirm-ok': { const fn = pendingConfirm; pendingConfirm = null; closeSheet(); if (fn) fn(); break; }
       case 'edit-cat': openCatSheet(state.categories.find((c) => c.id === el.dataset.id)); break;
       case 'new-cat': openCatSheet(null, el.dataset.type); break;
@@ -999,6 +1042,11 @@
     e.preventDefault();
     if (e.target.id === 'item-form') {
       if (commitDraft()) { const wasNew = sheet.dataset.isNew === '1'; closeSheet(); render(); toast(wasNew ? 'Opération ajoutée' : 'Modifications enregistrées'); }
+    } else if (e.target.id === 'adjust-form') {
+      const v = parseAmount(e.target.bank.value);
+      if (!Number.isFinite(v)) { e.target.bank.focus(); return; }
+      const diff = adjustBalance(v); closeSheet(); render();
+      toast(diff ? `Solde ajusté (${diff > 0 ? '+' : '−'}${money(Math.abs(diff))})` : 'Le solde était déjà juste');
     } else if (e.target.id === 'cat-form') {
       const f = e.target;
       const name = f.name.value.trim(); if (!name) return;

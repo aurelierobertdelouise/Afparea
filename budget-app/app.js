@@ -661,7 +661,7 @@
         <label class="field"><span class="field__label">Date</span><input class="input" type="date" name="date" value="${esc(d.date || '')}"></label>
         <div class="field" style="margin-top:8px">
           <label class="switch-row"><span class="switch-row__text">${d.type === 'revenu' ? 'Reçu' : 'Payé'} (pointé)<small>Cochez quand l'opération apparaît sur votre compte</small></span><span class="switch"><input type="checkbox" name="done" ${d.done ? 'checked' : ''}><span></span></span></label>
-          ${isCarry ? '' : `<label class="switch-row"><span class="switch-row__text">Récurrent chaque mois<small>Recopié automatiquement le mois suivant</small></span><span class="switch"><input type="checkbox" name="recurring" ${d.recurring ? 'checked' : ''} data-action="toggle-rec"><span></span></span></label>`}
+          ${isCarry ? '' : `<label class="switch-row"><span class="switch-row__text">Récurrent chaque mois<small>Reporté automatiquement sur les mois suivants non clôturés</small></span><span class="switch"><input type="checkbox" name="recurring" ${d.recurring ? 'checked' : ''} data-action="toggle-rec"><span></span></span></label>`}
         </div>
         <label class="field" id="end-field" ${d.recurring ? '' : 'hidden'}><span class="field__label">Dernier mois (facultatif, ex. fin d'un crédit)</span><input class="input" type="month" name="endMonth" value="${esc(d.endMonth || '')}"></label>
         <label class="field"><span class="field__label">Note (facultatif)</span><input class="input" name="note" value="${esc(d.note || '')}"></label>
@@ -691,9 +691,45 @@
     const item = { ...draft, amount, label: draft.label.trim(), note: draft.note.trim(), endMonth: draft.recurring ? draft.endMonth : '' };
     const m = state.months[ui.viewing];
     const i = m.items.findIndex((x) => x.id === item.id);
+    const before = i >= 0 ? m.items[i] : null;
     if (i >= 0) m.items[i] = item; else m.items.push(item);
+    lastSpread = spreadRecurring(ui.viewing, item, before);
     save();
     return true;
+  }
+
+  // Report automatique d'une opération récurrente sur les mois suivants encore ouverts.
+  // Une copie est repérée par son type et son libellé ; les copies déjà pointées ne sont jamais modifiées.
+  let lastSpread = 0;
+  function spreadRecurring(fromKey, item, before) {
+    if (item.cat === CARRY || !(item.recurring || (before && before.recurring))) return 0;
+    const sig = (it) => it.type + '|' + norm(it.label);
+    const sigs = new Set([sig(item)]); if (before) sigs.add(sig(before));
+    const day = item.date ? Number(item.date.slice(8, 10)) : 0;
+    let touched = 0;
+    Object.keys(state.months).filter((k) => k > fromKey && !state.months[k].closed).sort().forEach((k) => {
+      const mm = state.months[k];
+      const matches = mm.items.filter((x) => x.cat !== CARRY && sigs.has(sig(x)));
+      if (matches.some((x) => x.done)) return; // déjà passée ce mois-là : on n'y touche pas
+      const keep = item.recurring && !(item.endMonth && item.endMonth < k);
+      const [y, mo] = k.split('-').map(Number);
+      const date = day ? `${k}-${String(Math.min(day, new Date(y, mo, 0).getDate())).padStart(2, '0')}` : '';
+      if (!keep) {
+        if (matches.length) { mm.items = mm.items.filter((x) => !matches.includes(x)); touched++; }
+        return;
+      }
+      const fields = { type: item.type, cat: item.cat, label: item.label, amount: item.amount, recurring: true, endMonth: item.endMonth, note: item.note, date };
+      if (matches.length) {
+        const [first, ...dups] = matches;
+        const changed = Object.keys(fields).some((f) => first[f] !== fields[f]);
+        Object.assign(first, fields);
+        if (dups.length) mm.items = mm.items.filter((x) => !dups.includes(x));
+        if (changed || dups.length) touched++;
+      } else {
+        mm.items.push({ ...fields, id: uid(), done: false }); touched++;
+      }
+    });
+    return touched;
   }
 
   function openCatSheet(cat, type) {
@@ -1041,7 +1077,11 @@
   document.addEventListener('submit', (e) => {
     e.preventDefault();
     if (e.target.id === 'item-form') {
-      if (commitDraft()) { const wasNew = sheet.dataset.isNew === '1'; closeSheet(); render(); toast(wasNew ? 'Opération ajoutée' : 'Modifications enregistrées'); }
+      if (commitDraft()) {
+        const wasNew = sheet.dataset.isNew === '1'; closeSheet(); render();
+        const n = lastSpread; lastSpread = 0;
+        toast((wasNew ? 'Opération ajoutée' : 'Modifications enregistrées') + (n ? ` · mise à jour sur ${n} mois suivant${n > 1 ? 's' : ''}` : ''));
+      }
     } else if (e.target.id === 'adjust-form') {
       const v = parseAmount(e.target.bank.value);
       if (!Number.isFinite(v)) { e.target.bank.focus(); return; }

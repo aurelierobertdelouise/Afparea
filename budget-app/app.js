@@ -48,7 +48,7 @@
     showBudgets: true,
     showForecast: true,
     showFuture: false,
-    sortBy: 'cat',          // classement des opérations : 'cat' ou 'date'
+    sortBy: 'cat',          // classement des opérations : 'cat', 'date' ou 'amount'
     sortDir: 'desc',        // pour le classement par date : 'desc' (récentes d'abord) ou 'asc'      // afficher les 6 mois suivants (prévisions modifiables)
   };
 
@@ -478,10 +478,20 @@
         </div>`;
     };
     const byDate = state.settings.sortBy === 'date';
+    const byAmount = state.settings.sortBy === 'amount';
     const asc = state.settings.sortDir === 'asc';
     html += `<div class="sortbar"><span class="small muted">Classer par</span>
-      <button class="chip ${byDate ? '' : 'is-active'}" data-action="sort" data-sort="cat">Catégorie</button>
-      <button class="chip ${byDate ? 'is-active' : ''}" data-action="sort" data-sort="date" aria-label="Date${byDate ? (asc ? ', plus anciennes d\'abord' : ', plus récentes d\'abord') : ''}">Date ${byDate ? (asc ? '↑' : '↓') : ''}</button></div>`;
+      <button class="chip ${byDate || byAmount ? '' : 'is-active'}" data-action="sort" data-sort="cat">Catégorie</button>
+      <button class="chip ${byDate ? 'is-active' : ''}" data-action="sort" data-sort="date" aria-label="Date${byDate ? (asc ? ', plus anciennes d\'abord' : ', plus récentes d\'abord') : ''}">Date ${byDate ? (asc ? '↑' : '↓') : ''}</button>
+      <button class="chip ${byAmount ? 'is-active' : ''}" data-action="sort" data-sort="amount" aria-label="Montant${byAmount ? (asc ? ', plus petits d\'abord' : ', plus gros d\'abord') : ''}">Montant ${byAmount ? (asc ? '↑' : '↓') : ''}</button></div>`;
+
+    if (byAmount) {
+      // Liste unique triée par montant (à montant égal : par libellé).
+      const list = items.slice().sort((a, b) => (asc ? a.amount - b.amount : b.amount - a.amount) || a.label.localeCompare(b.label, 'fr'));
+      html += `<div class="group"><div class="group__head"><span>${asc ? 'Du plus petit au plus gros montant' : 'Du plus gros au plus petit montant'}</span></div>
+        <div class="list">${list.map((it) => row(it, true)).join('')}</div></div>`;
+      return html;
+    }
 
     if (byDate) {
       // Regroupement par jour d'opération ; les opérations sans date viennent à la fin.
@@ -979,7 +989,8 @@
       case 'filter': ui.filter = el.dataset.filter; render(); break;
       case 'sort': {
         const v = el.dataset.sort;
-        if (v === 'date' && state.settings.sortBy === 'date') state.settings.sortDir = state.settings.sortDir === 'asc' ? 'desc' : 'asc';
+        if (v !== 'cat' && state.settings.sortBy === v) state.settings.sortDir = state.settings.sortDir === 'asc' ? 'desc' : 'asc';
+        else if (v === 'amount') state.settings.sortDir = 'desc'; // nouveau tri par montant : les plus gros d'abord
         state.settings.sortBy = v; save(); render(); break;
       }
       case 'close-sheet': closeSheet(); break;
